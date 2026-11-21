@@ -73,6 +73,7 @@ pub struct Options {
     ignored_for_deletion: IgnoredForDeletion,
     emit_tracked: bool,
     emit_untracked: EmissionMode,
+    allow_untyped_untracked: bool,
     emit_empty_directories: bool,
     skip_ignored_directory_checks: bool,
     classify_untracked_bare_repositories: bool,
