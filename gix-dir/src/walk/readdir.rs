@@ -13,7 +13,7 @@ use crate::{
     entry::{PathspecMatch, Status},
     walk,
     walk::{
-        Action, CollapsedEntriesEmissionMode, Delegate,
+        Action, CachedEntryKind, CollapsedEntriesEmissionMode, Delegate,
         EmissionMode::CollapseDirectory,
         ForDeletionMode, IgnoredForDeletion, Options, Outcome, classify,
         function::{can_recurse, emit_entry},
@@ -97,6 +97,16 @@ fn visit(
         })
         .and_then(|listing| {
             listing.directories.get(current_bstr.as_bstr()).filter(|dir| {
+                if (!opts.allow_untyped_untracked
+                    || opts.symlinks_to_directories_are_ignored_like_directories
+                    || opts.for_deletion.is_some())
+                    && dir
+                        .entries
+                        .iter()
+                        .any(|(_, kind)| *kind == CachedEntryKind::FileOrSymlink)
+                {
+                    return false;
+                }
                 if dir.omitted_tracked {
                     return !listing.includes_ignored
                         && !opts.emit_tracked
@@ -177,7 +187,7 @@ fn visit(
             let Some(kind) = read_dir_result(entry.file_type(), current, opts.for_deletion, out)? else {
                 return Ok((std::ops::ControlFlow::Continue(()), true));
             };
-            Some(kind)
+            kind.known()
         } else {
             None
         };
@@ -207,14 +217,14 @@ fn visit(
                         .excluded_kind(
                             current_bstr.as_bstr(),
                             current,
-                            disk_kind,
+                            disk_kind.map(Into::into),
                             opts.symlinks_to_directories_are_ignored_like_directories,
                         )?
                         .is_some_and(|kind| !opts.can_delete_ignored(kind))
                 || pathspec
                     && ctx
                         .walk
-                        .match_pathspec(current_bstr.as_bstr(), disk_kind, false)?
+                        .match_pathspec(current_bstr.as_bstr(), disk_kind.map(Into::into), false)?
                         .matched
                         .is_none_or(|m| m.is_excluded())
                 || disk_kind == Some(entry::Kind::Directory)
@@ -414,7 +424,7 @@ fn read_dir_result<T>(
 }
 
 enum DirectoryEntry<'a> {
-    Cached(&'a (BString, entry::Kind)),
+    Cached(&'a (BString, CachedEntryKind)),
     Disk(gix_fs::read_dir::DirEntry),
 }
 
@@ -437,10 +447,10 @@ impl DirectoryEntry<'_> {
         }
     }
 
-    fn file_type(&self) -> io::Result<entry::Kind> {
+    fn file_type(&self) -> io::Result<CachedEntryKind> {
         match self {
             Self::Cached((_, kind)) => Ok(*kind),
-            Self::Disk(entry) => entry.file_type().map(Into::into),
+            Self::Disk(entry) => entry.file_type().map(|ty| entry::Kind::from(ty).into()),
         }
     }
 }
@@ -824,7 +834,7 @@ mod tests {
         ] {
             let expected = gix_path::from_byte_slice(name)
                 .is_ok_and(|path| !name.contains(&0) && path.file_name() == Some(path.as_os_str()));
-            let cached = (BString::from(name), entry::Kind::File);
+            let cached = (BString::from(name), entry::Kind::File.into());
             assert_eq!(
                 DirectoryEntry::Cached(&cached).file_name().is_ok(),
                 expected,
