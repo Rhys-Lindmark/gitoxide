@@ -110,7 +110,17 @@ pub fn root(
         .resolved_worktree_root
         .clone()
         .unwrap_or_else(|| worktree_root.to_owned());
-    let mut out = path(&mut path_buf, buf, 0, file_kind, || Ok(None), false, options, ctx)?;
+    let mut out = path(
+        &mut path_buf,
+        buf,
+        0,
+        file_kind,
+        || Ok(None),
+        false,
+        options,
+        ctx.walk.index.entries(),
+        ctx,
+    )?;
     if options.for_deletion.is_some() && out.status.is_pruned() {
         return Ok((out, false, path_buf));
     }
@@ -153,6 +163,7 @@ pub fn root(
             || Ok(None),
             out.covers_immediate_files,
             options,
+            ctx.walk.index.entries(),
             ctx,
         )?;
         if !out.can_recurse(
@@ -264,6 +275,7 @@ pub fn path(
     on_demand_disk_kind: impl FnOnce() -> io::Result<Option<entry::Kind>>,
     parent_covers_immediate_files: bool,
     options: Options<'_>,
+    index_entries: &[gix_index::Entry],
     ctx: &mut Context<'_>,
 ) -> Result<Outcome> {
     let (is_protected_path, contains_protected_path) = if options.for_deletion.is_some() {
@@ -353,6 +365,7 @@ pub fn path(
     let (uptodate_index_kind, mut index_kind, property) = resolve_file_type_with_index(
         rela_path,
         ctx.index,
+        index_entries,
         ctx.ignore_case_index_lookup.filter(|_| ignore_case),
     );
     // The directory entry's type determines whether a deletion walk can descend.
@@ -587,6 +600,7 @@ pub fn maybe_upgrade_to_repository(
 fn resolve_file_type_with_index(
     rela_path: &mut BString,
     index: &gix_index::State,
+    index_entries: &[gix_index::Entry],
     ignore_case: Option<&gix_index::AccelerateLookup<'_>>,
 ) -> (Option<entry::Kind>, Option<entry::Kind>, Option<entry::Property>) {
     // TODO: either get this to work for icase as well, or remove the need for it. Logic is different in both branches.
@@ -652,9 +666,15 @@ fn resolve_file_type_with_index(
             }
         }
     } else {
+        let start = index_entries.partition_point(|entry| entry.path(index) < rela_path.as_bstr());
+        let candidates = &index_entries[start..];
+        let end = candidates
+            .iter()
+            .take_while(|entry| entry.path(index) == rela_path)
+            .count();
         // Prefer our side's type, but conflicts without ours are tracked as well.
-        match index.entry_range(rela_path.as_bstr()) {
-            None => {
+        match &candidates[..end] {
+            [] => {
                 rela_path.push(b'/');
                 let res = index.prefixed_entries_range(rela_path.as_bstr());
                 rela_path.pop();
@@ -689,8 +709,7 @@ fn resolve_file_type_with_index(
                 }
                 (kind, is_tracked.then_some(entry::Kind::Directory))
             }
-            Some(range) => {
-                let entries = &index.entries()[range];
+            entries => {
                 let entry = entries
                     .iter()
                     .find(|entry| entry.stage() == gix_index::entry::Stage::Ours)
