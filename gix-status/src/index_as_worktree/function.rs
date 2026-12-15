@@ -417,17 +417,6 @@ impl<'index> State<'_, 'index> {
     where
         Find: gix_object::Find,
     {
-        let worktree_path = match self.path_stack.verified_path(gix_path::from_bstr(rela_path)?.as_ref()) {
-            Ok(path) => path,
-            Err(err) if crate::stack::is_symlink_step_error(&err) => return Ok(Some(Change::Removed.into())),
-            Err(err) if gix_fs::io_err::is_not_found(err.kind(), err.raw_os_error()) => {
-                return Ok(Some(Change::Removed.into()));
-            }
-            Err(err) => {
-                return Err(err.and_raise(message!("Could not access worktree path {rela_path:?}")));
-            }
-        };
-
         // Acquire metadata. On Windows we consult the cached metadata first and
         // only fall back to a syscall on miss; on other platforms per-file
         // `lstat` is already fast, so we just do the syscall directly.
@@ -436,15 +425,18 @@ impl<'index> State<'_, 'index> {
         #[cfg(not(windows))]
         let cached: Option<&gix_index::fs::Metadata> = None;
         let live;
-        let metadata = if let Some(cached) = cached {
-            cached
+        let (metadata, verified_path) = if let Some(cached) = cached {
+            (cached, None)
         } else {
+            let Some(path) = verified_worktree_path(&mut self.path_stack, rela_path)? else {
+                return Ok(Some(Change::Removed.into()));
+            };
             self.symlink_metadata_calls += 1;
-            live = match live_metadata(worktree_path)? {
+            live = match live_metadata(path)? {
                 Some(md) => md,
                 None => return Ok(Some(Change::Removed.into())),
             };
-            &live
+            (&live, Some(path))
         };
 
         // Handle directory: index entries are normally only for files/symlinks.
@@ -452,6 +444,9 @@ impl<'index> State<'_, 'index> {
         // The only exception here are submodules which are part of the index despite being directories.
         if metadata.is_dir() {
             if entry.mode.is_submodule() {
+                if verified_path.is_none() && verified_worktree_path(&mut self.path_stack, rela_path)?.is_none() {
+                    return Ok(Some(Change::Removed.into()));
+                }
                 let status = submodule
                     .status(entry, rela_path)
                     .or_raise(|| message!("Could not determine status for submodule at \"{rela_path}\""))?;
@@ -509,6 +504,13 @@ impl<'index> State<'_, 'index> {
             }
         }
 
+        let worktree_path = match verified_path {
+            Some(path) => path,
+            None => match verified_worktree_path(&mut self.path_stack, rela_path)? {
+                Some(path) => path,
+                None => return Ok(Some(Change::Removed.into())),
+            },
+        };
         self.buf.clear();
         self.buf2.clear();
         let file_size_bytes = if cfg!(windows) && metadata.is_symlink() {
@@ -767,6 +769,15 @@ impl Conflict {
                 seen,
             )
         })
+    }
+}
+
+fn verified_worktree_path<'a>(stack: &'a mut SymlinkCheck, rela_path: &BStr) -> Result<Option<&'a Path>> {
+    match stack.verified_path(gix_path::from_bstr(rela_path)?.as_ref()) {
+        Ok(path) => Ok(Some(path)),
+        Err(err) if crate::stack::is_symlink_step_error(&err) => Ok(None),
+        Err(err) if gix_fs::io_err::is_not_found(err.kind(), err.raw_os_error()) => Ok(None),
+        Err(err) => Err(err.and_raise(message!("Could not access worktree path {rela_path:?}"))),
     }
 }
 
