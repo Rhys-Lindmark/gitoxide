@@ -55,3 +55,15 @@ pub struct SymlinkCheck {
 }
 
 mod stack;
+
+/// Live metadata observed for leading worktree directories during one status scan.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct DirectoryStats(std::collections::HashMap<bstr::BString, Option<gix_index::entry::Stat>>);
+
+impl DirectoryStats {
+    /// Return the stat for an exact worktree-relative path if all observations agreed.
+    pub fn get(&self, path: &bstr::BStr) -> Option<gix_index::entry::Stat> {
+        self.0.get(path).copied().flatten()
+    }
+}

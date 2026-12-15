@@ -33,7 +33,16 @@ impl SymlinkCheck {
     /// and that an error may also be produced if directories on the path leading to the leaf
     /// component of `relative_path` are missing.
     pub fn verified_path(&mut self, relative_path: impl ToNormalPathComponents) -> std::io::Result<&Path> {
-        self.inner.make_relative_path_current(relative_path, &mut Delegate)?;
+        self.verified_path_with(relative_path, |_, _| {})
+    }
+
+    pub(crate) fn verified_path_with(
+        &mut self,
+        relative_path: impl ToNormalPathComponents,
+        observe: impl FnMut(&Path, std::fs::Metadata),
+    ) -> std::io::Result<&Path> {
+        self.inner
+            .make_relative_path_current(relative_path, &mut Delegate(observe))?;
         Ok(self.inner.current())
     }
 
@@ -55,9 +64,9 @@ impl SymlinkCheck {
     }
 }
 
-struct Delegate;
+struct Delegate<F>(F);
 
-impl gix_fs::stack::Delegate for Delegate {
+impl<F: FnMut(&Path, std::fs::Metadata)> gix_fs::stack::Delegate for Delegate<F> {
     fn push_directory(&mut self, _stack: &Stack) -> std::io::Result<()> {
         Ok(())
     }
@@ -67,11 +76,13 @@ impl gix_fs::stack::Delegate for Delegate {
             return Ok(());
         }
 
-        if stack.current().symlink_metadata()?.is_symlink() {
+        let metadata = stack.current().symlink_metadata()?;
+        if metadata.is_symlink() {
             return Err(std::io::Error::other(
                 gix_error::message!("{}", CANNOT_STEP_THROUGH_SYMLINK).validation(),
             ));
         }
+        self.0(stack.current_relative(), metadata);
         Ok(())
     }
 
