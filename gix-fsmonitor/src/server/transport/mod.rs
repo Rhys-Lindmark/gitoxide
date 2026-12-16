@@ -8,6 +8,6 @@ mod windows;
 mod windows_security;
 
 #[cfg(windows)]
-pub(super) use windows::{Listener, Wake, connect};
+pub(super) use windows::{Listener, Wake, connect, probe};
 #[cfg(all(windows, feature = "async-tokio"))]
 pub(super) use windows_security::create_async_pipe;
